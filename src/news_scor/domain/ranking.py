@@ -24,15 +24,15 @@ class RankingRuleResult:
     needs_review: bool
 
 
-def calculate_sentiment_label(sentiment_score: int) -> SentimentLabel:
+def calculate_sentiment_label(sentiment_score: int | float) -> SentimentLabel:
     if sentiment_score < MIN_SENTIMENT_SCORE or sentiment_score > MAX_SENTIMENT_SCORE:
         msg = "sentiment_score must be between -100 and 100."
         raise RankingRulesError(msg)
 
-    if sentiment_score <= NEGATIVE_MAX_SCORE:
+    if sentiment_score < NEUTRAL_MIN_SCORE:
         return "negative"
 
-    if NEUTRAL_MIN_SCORE <= sentiment_score <= NEUTRAL_MAX_SCORE:
+    if sentiment_score <= NEUTRAL_MAX_SCORE:
         return "neutral"
 
     return "positive"
