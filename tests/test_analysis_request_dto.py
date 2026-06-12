@@ -1,3 +1,6 @@
+import socket
+from datetime import UTC, datetime
+
 import pytest
 from pydantic import ValidationError
 
@@ -29,7 +32,92 @@ def test_valid_request_body_passes_and_trims_strings() -> None:
     assert item.title == "Сбербанк сообщил о росте прибыли"
     assert item.text == "Текст новости"
     assert item.source_url == "https://www.rbc.ru/example"
-    assert item.published_at == "2026-06-12T10:30:00Z"
+    assert item.published_at == datetime(2026, 6, 12, 10, 30, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    "source_url",
+    [
+        "https://www.rbc.ru/news",
+        "https://tass.ru/news",
+        "https://sub.example.ru/news",
+        "https://WWW.RBC.RU./news",
+    ],
+)
+def test_ru_source_url_is_accepted_and_normalized(source_url: str) -> None:
+    item = _valid_news_item()
+    item["source_url"] = source_url
+
+    request = AnalysisRunCreateRequest.model_validate({"news": [item]})
+
+    assert request.news[0].source_url.startswith("https://")
+    assert request.news[0].source_url.split("/", maxsplit=3)[2].endswith(".ru")
+
+
+@pytest.mark.parametrize(
+    "source_url",
+    [
+        "https://example.com/news",
+        "ftp://example.ru/news",
+        "https://example.ru.com/news",
+        "https:///news",
+        "https://ru/news",
+    ],
+)
+def test_non_ru_or_invalid_source_url_is_rejected(source_url: str) -> None:
+    item = _valid_news_item()
+    item["source_url"] = source_url
+
+    with pytest.raises(ValidationError):
+        AnalysisRunCreateRequest.model_validate({"news": [item]})
+
+
+@pytest.mark.parametrize(
+    ("published_at", "expected"),
+    [
+        ("2026-06-12T10:30:00Z", datetime(2026, 6, 12, 10, 30, tzinfo=UTC)),
+        ("2026-06-12T13:30:00+03:00", datetime(2026, 6, 12, 10, 30, tzinfo=UTC)),
+    ],
+)
+def test_published_at_with_timezone_is_accepted_and_normalized_to_utc(
+    published_at: str,
+    expected: datetime,
+) -> None:
+    item = _valid_news_item()
+    item["published_at"] = published_at
+
+    request = AnalysisRunCreateRequest.model_validate({"news": [item]})
+
+    assert request.news[0].published_at == expected
+
+
+@pytest.mark.parametrize(
+    "published_at",
+    [
+        "2026-06-12 10:30:00",
+        "2026-06-12",
+        "2026-06-12T10:30:00",
+    ],
+)
+def test_published_at_without_timezone_or_rfc3339_separator_is_rejected(
+    published_at: str,
+) -> None:
+    item = _valid_news_item()
+    item["published_at"] = published_at
+
+    with pytest.raises(ValidationError):
+        AnalysisRunCreateRequest.model_validate({"news": [item]})
+
+
+def test_source_url_validation_does_not_perform_dns_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_getaddrinfo(*args: object, **kwargs: object) -> None:
+        raise AssertionError("source_url validation must not perform DNS lookup")
+
+    monkeypatch.setattr(socket, "getaddrinfo", fail_getaddrinfo)
+
+    AnalysisRunCreateRequest.model_validate({"news": [_valid_news_item()]})
 
 
 def test_raw_json_array_is_rejected() -> None:
