@@ -1,0 +1,6 @@
+# Локальная конфигурация Poetry для этого проекта.
+# Зависимости и cache не должны разлетаться по системе разработчика.
+cache-dir = ".tooling/poetry"
+
+[virtualenvs]
+in-project = true

@@ -1,0 +1,36 @@
+# Секреты и локальная конфигурация
+.env
+.env.*
+!.env.example
+
+# Внутренние рабочие документы, которые не отправляются в репозиторий
+docs/
+AGENTS.md
+
+# Локальное Python-окружение и project-local tooling
+.venv/
+.tooling/
+
+# Cache и временные файлы Python/tooling
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Временные файлы
+*.tmp
+*.temp
+*.log
+tmp/
+temp/
+
+# Локальные Docker data directories
+.docker-data/
+docker-data/
+postgres-data/
+redis-data/
+pgdata/
