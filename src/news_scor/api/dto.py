@@ -1,6 +1,8 @@
 import re
 from datetime import UTC, datetime
+from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -83,3 +85,8 @@ class AnalysisRunCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     news: list[InputNewsItem] = Field(min_length=1, max_length=100)
+
+
+class AnalysisRunCreateResponse(BaseModel):
+    analysis_id: UUID
+    status: Literal["queued"]
