@@ -108,6 +108,7 @@ def test_openrouter_ranking_client_sends_messages_to_openai_compatible_client() 
     assert user_payload["untrusted_fields"] == ["title", "text"]
     assert call["response_format"] == {"type": "json_object"}
     assert call["temperature"] == 0
+    assert call["timeout"] == 60
 
 
 def test_openrouter_ranking_client_returns_raw_json_to_validation_layer() -> None:

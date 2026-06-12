@@ -1,9 +1,10 @@
 import json
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -12,6 +13,9 @@ from news_scor.domain.ranking import SentimentLabel
 DEFAULT_NEWS_RANKING_PROMPT_PATH = (
     Path(__file__).resolve().parents[3] / "prompts" / "news_ranking.md"
 )
+MAX_LLM_RANKING_ATTEMPTS = 3
+LLM_RETRY_BACKOFF_SECONDS = (1, 2)
+LLM_REQUEST_TIMEOUT_SECONDS = 60
 
 
 class LlmRankingValidationError(ValueError):
@@ -37,6 +41,14 @@ class NewsRankingPayload:
     text: str
     source_url: str
     published_at: str
+
+
+@dataclass(frozen=True)
+class LlmRankingOperationResult:
+    status: Literal["completed", "failed"]
+    attempt_count: int
+    response: "LlmRankingResponse | None"
+    error_message: str | None
 
 
 class LlmRankingResponse(BaseModel):
@@ -80,6 +92,36 @@ class LlmRankingResponse(BaseModel):
             raise ValueError("factors must be arrays of strings")
 
         return value
+
+
+def rank_news_with_retry(
+    *,
+    ranking_client: RankingClient,
+    news_payload: NewsRankingPayload,
+    sleep: Callable[[float], None] = time.sleep,
+) -> LlmRankingOperationResult:
+    for attempt_number in range(1, MAX_LLM_RANKING_ATTEMPTS + 1):
+        if attempt_number > 1:
+            sleep(LLM_RETRY_BACKOFF_SECONDS[attempt_number - 2])
+
+        try:
+            response = ranking_client.rank_news(news_payload)
+        except Exception:
+            continue
+
+        return LlmRankingOperationResult(
+            status="completed",
+            attempt_count=attempt_number,
+            response=response,
+            error_message=None,
+        )
+
+    return LlmRankingOperationResult(
+        status="failed",
+        attempt_count=MAX_LLM_RANKING_ATTEMPTS,
+        response=None,
+        error_message="LLM ranking failed after 3 attempts.",
+    )
 
 
 class FakeRankingClient:

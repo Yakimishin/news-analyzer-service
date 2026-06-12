@@ -5,6 +5,7 @@ from openai import OpenAI
 
 from news_scor.config.settings import AppSettings
 from news_scor.services.llm_ranking import (
+    LLM_REQUEST_TIMEOUT_SECONDS,
     LlmRankingResponse,
     LlmRankingValidationError,
     NewsRankingPayload,
@@ -46,6 +47,7 @@ class OpenRouterRankingClient:
             messages=messages,
             response_format={"type": "json_object"},
             temperature=0,
+            timeout=LLM_REQUEST_TIMEOUT_SECONDS,
         )
 
         return _extract_response_content(response)
