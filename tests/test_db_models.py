@@ -54,11 +54,11 @@ def test_analysis_runs_model_matches_specification() -> None:
     assert table.c.started_at.type.timezone is True
     assert table.c.finished_at.type.timezone is True
     assert constraint_names("analysis_runs", CheckConstraint) == {
-        "ck_analysis_runs_analysis_runs_status",
-        "ck_analysis_runs_analysis_runs_total_news_range",
-        "ck_analysis_runs_analysis_runs_processed_news_non_negative",
-        "ck_analysis_runs_analysis_runs_failed_news_non_negative",
-        "ck_analysis_runs_analysis_runs_processed_failed_within_total",
+        "ck_analysis_runs_status",
+        "ck_analysis_runs_total_news_range",
+        "ck_analysis_runs_processed_news_non_negative",
+        "ck_analysis_runs_failed_news_non_negative",
+        "ck_analysis_runs_processed_failed_within_total",
     }
 
 
@@ -123,10 +123,10 @@ def test_clusters_model_matches_specification() -> None:
     assert "ix_clusters_analysis_run_id" in {index.name for index in table.indexes}
     assert "uq_clusters_analysis_run_cluster" in constraint_names("clusters", UniqueConstraint)
     assert {
-        "ck_clusters_clusters_news_count_positive",
-        "ck_clusters_clusters_scored_failed_within_news_count",
-        "ck_clusters_clusters_sentiment_counts_match_scored",
-        "ck_clusters_clusters_sentiment_label",
+        "ck_clusters_news_count_positive",
+        "ck_clusters_scored_failed_within_news_count",
+        "ck_clusters_sentiment_counts_match_scored",
+        "ck_clusters_sentiment_label",
     }.issubset(constraint_names("clusters", CheckConstraint))
 
 
@@ -160,14 +160,14 @@ def test_analysis_results_model_matches_specification() -> None:
         UniqueConstraint,
     )
     assert {
-        "ck_analysis_results_analysis_results_status",
-        "ck_analysis_results_analysis_results_sentiment_label",
-        "ck_analysis_results_analysis_results_sentiment_score_range",
-        "ck_analysis_results_analysis_results_confidence_range",
-        "ck_analysis_results_analysis_results_attempt_count_range",
-        "ck_analysis_results_analysis_results_completed_fields_present",
-        "ck_analysis_results_analysis_results_failed_error_message_present",
-        "ck_analysis_results_analysis_results_failed_needs_review_false",
+        "ck_analysis_results_status",
+        "ck_analysis_results_sentiment_label",
+        "ck_analysis_results_sentiment_score_range",
+        "ck_analysis_results_confidence_range",
+        "ck_analysis_results_attempt_count_range",
+        "ck_analysis_results_completed_fields_present",
+        "ck_analysis_results_failed_error_message_present",
+        "ck_analysis_results_failed_needs_review_false",
     }.issubset(constraint_names("analysis_results", CheckConstraint))
 
 

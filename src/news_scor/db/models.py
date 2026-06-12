@@ -53,14 +53,14 @@ class AnalysisRun(Base):
     __table_args__ = (
         CheckConstraint(
             f"status IN ({sql_values(ANALYSIS_RUN_STATUSES)})",
-            name="analysis_runs_status",
+            name="status",
         ),
-        CheckConstraint("total_news BETWEEN 1 AND 100", name="analysis_runs_total_news_range"),
-        CheckConstraint("processed_news >= 0", name="analysis_runs_processed_news_non_negative"),
-        CheckConstraint("failed_news >= 0", name="analysis_runs_failed_news_non_negative"),
+        CheckConstraint("total_news BETWEEN 1 AND 100", name="total_news_range"),
+        CheckConstraint("processed_news >= 0", name="processed_news_non_negative"),
+        CheckConstraint("failed_news >= 0", name="failed_news_non_negative"),
         CheckConstraint(
             "processed_news + failed_news <= total_news",
-            name="analysis_runs_processed_failed_within_total",
+            name="processed_failed_within_total",
         ),
     )
 
@@ -133,24 +133,24 @@ class Cluster(Base):
     __tablename__ = "clusters"
     __table_args__ = (
         UniqueConstraint("analysis_run_id", "cluster_id", name="uq_clusters_analysis_run_cluster"),
-        CheckConstraint("news_count > 0", name="clusters_news_count_positive"),
-        CheckConstraint("scored_news_count >= 0", name="clusters_scored_news_count_non_negative"),
-        CheckConstraint("failed_news_count >= 0", name="clusters_failed_news_count_non_negative"),
-        CheckConstraint("negative_count >= 0", name="clusters_negative_count_non_negative"),
-        CheckConstraint("neutral_count >= 0", name="clusters_neutral_count_non_negative"),
-        CheckConstraint("positive_count >= 0", name="clusters_positive_count_non_negative"),
+        CheckConstraint("news_count > 0", name="news_count_positive"),
+        CheckConstraint("scored_news_count >= 0", name="scored_news_count_non_negative"),
+        CheckConstraint("failed_news_count >= 0", name="failed_news_count_non_negative"),
+        CheckConstraint("negative_count >= 0", name="negative_count_non_negative"),
+        CheckConstraint("neutral_count >= 0", name="neutral_count_non_negative"),
+        CheckConstraint("positive_count >= 0", name="positive_count_non_negative"),
         CheckConstraint(
             "scored_news_count + failed_news_count <= news_count",
-            name="clusters_scored_failed_within_news_count",
+            name="scored_failed_within_news_count",
         ),
         CheckConstraint(
             "negative_count + neutral_count + positive_count = scored_news_count",
-            name="clusters_sentiment_counts_match_scored",
+            name="sentiment_counts_match_scored",
         ),
         CheckConstraint(
             f"cluster_sentiment_label IS NULL OR cluster_sentiment_label IN "
             f"({sql_values(SENTIMENT_LABELS)})",
-            name="clusters_sentiment_label",
+            name="sentiment_label",
         ),
         Index("ix_clusters_analysis_run_id", "analysis_run_id"),
     )
@@ -195,47 +195,47 @@ class AnalysisResult(Base):
         UniqueConstraint("news_item_id", name="uq_analysis_results_news_item_id"),
         CheckConstraint(
             f"status IN ({sql_values(ANALYSIS_RESULT_STATUSES)})",
-            name="analysis_results_status",
+            name="status",
         ),
         CheckConstraint(
             f"sentiment_label IS NULL OR sentiment_label IN ({sql_values(SENTIMENT_LABELS)})",
-            name="analysis_results_sentiment_label",
+            name="sentiment_label",
         ),
         CheckConstraint(
             "sentiment_score IS NULL OR sentiment_score BETWEEN -100 AND 100",
-            name="analysis_results_sentiment_score_range",
+            name="sentiment_score_range",
         ),
         CheckConstraint(
             "confidence IS NULL OR confidence BETWEEN 0 AND 1",
-            name="analysis_results_confidence_range",
+            name="confidence_range",
         ),
         CheckConstraint(
             "attempt_count BETWEEN 0 AND 3",
-            name="analysis_results_attempt_count_range",
+            name="attempt_count_range",
         ),
         CheckConstraint(
             "status != 'completed' OR "
             "(sentiment_label IS NOT NULL AND sentiment_score IS NOT NULL "
             "AND confidence IS NOT NULL AND explanation IS NOT NULL)",
-            name="analysis_results_completed_fields_present",
+            name="completed_fields_present",
         ),
         CheckConstraint(
             "status != 'completed' OR cluster_id IS NOT NULL",
-            name="analysis_results_completed_cluster_id_present",
+            name="completed_cluster_id_present",
         ),
         CheckConstraint(
             "status != 'failed' OR error_message IS NOT NULL",
-            name="analysis_results_failed_error_message_present",
+            name="failed_error_message_present",
         ),
         CheckConstraint(
             "status != 'failed' OR needs_review = false",
-            name="analysis_results_failed_needs_review_false",
+            name="failed_needs_review_false",
         ),
         CheckConstraint(
             "status != 'failed' OR "
             "(jsonb_array_length(negative_factors) = 0 "
             "AND jsonb_array_length(positive_factors) = 0)",
-            name="analysis_results_failed_factors_empty",
+            name="failed_factors_empty",
         ),
         Index("ix_analysis_results_analysis_run_id", "analysis_run_id"),
     )
