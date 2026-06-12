@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
@@ -15,6 +16,13 @@ ANALYSIS_ID = UUID("3f00c655-c9d7-45b1-9d56-71ecb04a0de5")
 class FakeAnalysisRun:
     id = ANALYSIS_ID
     status = "queued"
+    total_news = 10
+    processed_news = 4
+    failed_news = 0
+    created_at = datetime(2026, 6, 12, 7, 30, tzinfo=UTC)
+    started_at = datetime(2026, 6, 12, 7, 30, 2, tzinfo=UTC)
+    finished_at = None
+    error_message = None
 
 
 class FakeDbSession:
@@ -111,6 +119,65 @@ def test_post_analysis_runs_rejects_non_ru_source_url() -> None:
     response = client.post("/analysis-runs", json=payload)
 
     assert response.status_code == 422
+
+
+def test_get_analysis_run_returns_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = create_test_client(FakeDbSession(), FakeTaskQueue([]))
+
+    def fake_get_analysis_run(db_session, analysis_id):
+        assert analysis_id == ANALYSIS_ID
+        return FakeAnalysisRun()
+
+    monkeypatch.setattr(analysis_runs, "get_analysis_run", fake_get_analysis_run)
+
+    response = client.get(f"/analysis-runs/{ANALYSIS_ID}")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "analysis_id": str(ANALYSIS_ID),
+        "status": "queued",
+        "total_news": 10,
+        "processed_news": 4,
+        "failed_news": 0,
+        "created_at": "2026-06-12T07:30:00Z",
+        "started_at": "2026-06-12T07:30:02Z",
+        "finished_at": None,
+        "error_message": None,
+    }
+    assert "items" not in response.json()
+    assert "clusters" not in response.json()
+
+
+def test_get_analysis_run_returns_null_dates_before_processing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = create_test_client(FakeDbSession(), FakeTaskQueue([]))
+
+    class QueuedAnalysisRun(FakeAnalysisRun):
+        processed_news = 0
+        started_at = None
+        finished_at = None
+
+    monkeypatch.setattr(
+        analysis_runs,
+        "get_analysis_run",
+        lambda db_session, analysis_id: QueuedAnalysisRun(),
+    )
+
+    response = client.get(f"/analysis-runs/{ANALYSIS_ID}")
+
+    assert response.status_code == 200
+    assert response.json()["started_at"] is None
+    assert response.json()["finished_at"] is None
+
+
+def test_get_analysis_run_returns_404_for_unknown_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = create_test_client(FakeDbSession(), FakeTaskQueue([]))
+    monkeypatch.setattr(analysis_runs, "get_analysis_run", lambda db_session, analysis_id: None)
+
+    response = client.get(f"/analysis-runs/{ANALYSIS_ID}")
+
+    assert response.status_code == 404
 
 
 def create_test_client(

@@ -4,7 +4,9 @@ from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+
+AnalysisRunStatus = Literal["queued", "processing", "completed", "partial_completed", "failed"]
 
 RFC3339_DATETIME_PATTERN = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
@@ -90,3 +92,22 @@ class AnalysisRunCreateRequest(BaseModel):
 class AnalysisRunCreateResponse(BaseModel):
     analysis_id: UUID
     status: Literal["queued"]
+
+
+class AnalysisRunStatusResponse(BaseModel):
+    analysis_id: UUID
+    status: AnalysisRunStatus
+    total_news: int
+    processed_news: int
+    failed_news: int
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+    error_message: str | None
+
+    @field_serializer("created_at", "started_at", "finished_at")
+    def serialize_datetime(self, value: datetime | None) -> str | None:
+        if value is None:
+            return None
+
+        return value.astimezone(UTC).isoformat().replace("+00:00", "Z")

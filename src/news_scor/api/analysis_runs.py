@@ -4,14 +4,19 @@ from typing import Annotated
 from uuid import UUID
 
 from celery import Celery
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from news_scor.api.dependencies import get_db_session, get_task_queue
-from news_scor.api.dto import AnalysisRunCreateRequest, AnalysisRunCreateResponse
+from news_scor.api.dto import (
+    AnalysisRunCreateRequest,
+    AnalysisRunCreateResponse,
+    AnalysisRunStatusResponse,
+)
 from news_scor.db.repositories import (
     NewsItemCreate,
     create_analysis_run,
+    get_analysis_run,
     save_news_items,
     update_analysis_run_status,
 )
@@ -37,6 +42,31 @@ def create_analysis_run_endpoint(
     analysis_id = save_analysis_request(db_session, request)
     enqueue_analysis_task(db_session, task_queue, analysis_id)
     return AnalysisRunCreateResponse(analysis_id=analysis_id, status="queued")
+
+
+@router.get("/analysis-runs/{analysis_id}", response_model=AnalysisRunStatusResponse)
+def get_analysis_run_endpoint(
+    analysis_id: UUID,
+    db_session: Annotated[Session, Depends(get_db_session)],
+) -> AnalysisRunStatusResponse:
+    analysis_run = get_analysis_run(db_session, analysis_id)
+    if analysis_run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Analysis run was not found.",
+        )
+
+    return AnalysisRunStatusResponse(
+        analysis_id=analysis_run.id,
+        status=analysis_run.status,
+        total_news=analysis_run.total_news,
+        processed_news=analysis_run.processed_news,
+        failed_news=analysis_run.failed_news,
+        created_at=analysis_run.created_at,
+        started_at=analysis_run.started_at,
+        finished_at=analysis_run.finished_at,
+        error_message=analysis_run.error_message,
+    )
 
 
 def save_analysis_request(db_session: Session, request: AnalysisRunCreateRequest) -> UUID:
