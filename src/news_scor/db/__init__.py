@@ -1,3 +1,35 @@
 from news_scor.db.models import AnalysisResult, AnalysisRun, Base, Cluster, NewsItem
+from news_scor.db.repositories import (
+    AnalysisResultSave,
+    AnalysisRunNotFoundError,
+    ClusterSave,
+    NewsItemCreate,
+    RepositoryError,
+    create_analysis_run,
+    get_analysis_run,
+    require_analysis_run,
+    save_analysis_result,
+    save_cluster,
+    save_news_items,
+    update_analysis_run_status,
+)
 
-__all__ = ["AnalysisResult", "AnalysisRun", "Base", "Cluster", "NewsItem"]
+__all__ = [
+    "AnalysisResult",
+    "AnalysisResultSave",
+    "AnalysisRun",
+    "AnalysisRunNotFoundError",
+    "Base",
+    "Cluster",
+    "ClusterSave",
+    "NewsItem",
+    "NewsItemCreate",
+    "RepositoryError",
+    "create_analysis_run",
+    "get_analysis_run",
+    "require_analysis_run",
+    "save_analysis_result",
+    "save_cluster",
+    "save_news_items",
+    "update_analysis_run_status",
+]
