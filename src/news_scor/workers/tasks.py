@@ -1,13 +1,115 @@
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass
+from functools import lru_cache
+from typing import Literal
+from uuid import UUID
+
+from sqlalchemy.orm import Session, sessionmaker
+
+from news_scor.config.settings import get_settings
+from news_scor.db.models import AnalysisRun, utc_now
+from news_scor.db.repositories import get_analysis_run, update_analysis_run_status
+from news_scor.db.session import create_db_engine, create_session_factory, session_scope
 from news_scor.workers.celery_app import celery_app
 
 PROCESS_ANALYSIS_TASK_NAME = "news_scor.analysis.process"
+FINAL_ANALYSIS_RUN_STATUSES = {"completed", "partial_completed", "failed"}
+
+
+class AnalysisProcessingStartError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class AnalysisProcessingStartResult:
+    analysis_id: str
+    status: str
+    action: Literal["started", "already_processing", "skipped_final"]
 
 
 @celery_app.task(name=PROCESS_ANALYSIS_TASK_NAME)
-def process_analysis_run(analysis_id: str) -> None:
-    raise NotImplementedError(
-        f"Task {PROCESS_ANALYSIS_TASK_NAME} is registered for analysis_id={analysis_id}, "
-        "but analysis processing is implemented in later backlog tasks."
+def process_analysis_run(analysis_id: str) -> dict[str, str]:
+    try:
+        analysis_run_id = UUID(analysis_id)
+    except ValueError as error:
+        msg = "Invalid analysis_id for analysis processing task."
+        raise AnalysisProcessingStartError(msg) from error
+
+    session_factory = get_worker_session_factory()
+    try:
+        with session_scope(session_factory) as session:
+            start_result = start_analysis_processing(session, analysis_run_id)
+    except AnalysisProcessingStartError:
+        raise
+    except Exception as error:
+        mark_analysis_run_failed_to_start(session_factory, analysis_run_id)
+        msg = "Analysis run failed to start."
+        raise AnalysisProcessingStartError(msg) from error
+
+    return asdict(start_result)
+
+
+@lru_cache
+def get_worker_session_factory() -> sessionmaker[Session]:
+    settings = get_settings()
+    engine = create_db_engine(settings.database_url)
+    return create_session_factory(engine)
+
+
+def start_analysis_processing(
+    session: Session,
+    analysis_run_id: UUID,
+) -> AnalysisProcessingStartResult:
+    analysis_run = get_analysis_run(session, analysis_run_id)
+    if analysis_run is None:
+        msg = "Analysis run was not found."
+        raise AnalysisProcessingStartError(msg)
+
+    if analysis_run.status in FINAL_ANALYSIS_RUN_STATUSES:
+        return _start_result(analysis_run, "skipped_final")
+
+    if analysis_run.status == "processing":
+        return _start_result(analysis_run, "already_processing")
+
+    if analysis_run.status != "queued":
+        msg = "Analysis run status transition is not allowed."
+        raise AnalysisProcessingStartError(msg)
+
+    updated_analysis_run = update_analysis_run_status(
+        session,
+        analysis_run_id=analysis_run_id,
+        status="processing",
+        started_at=utc_now(),
+    )
+    return _start_result(updated_analysis_run, "started")
+
+
+def mark_analysis_run_failed_to_start(
+    session_factory: sessionmaker[Session],
+    analysis_run_id: UUID,
+) -> None:
+    try:
+        with session_scope(session_factory) as session:
+            analysis_run = get_analysis_run(session, analysis_run_id)
+            if analysis_run is None or analysis_run.status != "queued":
+                return
+            update_analysis_run_status(
+                session,
+                analysis_run_id=analysis_run_id,
+                status="failed",
+                error_message="Analysis run failed to start.",
+            )
+    except Exception:
+        return
+
+
+def _start_result(
+    analysis_run: AnalysisRun,
+    action: Literal["started", "already_processing", "skipped_final"],
+) -> AnalysisProcessingStartResult:
+    return AnalysisProcessingStartResult(
+        analysis_id=str(analysis_run.id),
+        status=analysis_run.status,
+        action=action,
     )
