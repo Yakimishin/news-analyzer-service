@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
+from rapidfuzz import fuzz
+
 
 class ClusteringNormalizationError(ValueError):
     """Ошибка нормализации поля, из-за которой новость нельзя кластеризовать."""
@@ -22,6 +24,7 @@ QUOTE_TRANSLATION = str.maketrans({char: " " for char in "\"'`«»„“”‘�
 PUNCTUATION_TRANSLATION = str.maketrans({char: " " for char in ".,;:!?()[]{}<>/\\|+=*~#№^&_"})
 LEGAL_FORM_TOKENS = frozenset({"ооо", "ао", "пао", "зао", "оао"})
 WHITESPACE_RE = re.compile(r"\s+")
+FUZZY_MATCH_THRESHOLD = 90.0
 
 
 @dataclass(frozen=True)
@@ -53,6 +56,29 @@ class ExactClusterMatch:
     cluster_id: str
     cluster_key: str
     reason: str = "exact_cluster_key_match"
+
+
+@dataclass(frozen=True)
+class FuzzyClusterMatch:
+    cluster_id: str
+    cluster_key: str
+    matched_cluster_id: str
+    company_score: float
+    location_score: float
+    industry_score: float
+    fuzzy_confidence: float
+    threshold: float = FUZZY_MATCH_THRESHOLD
+    reason: str = "fuzzy_match"
+
+
+@dataclass(frozen=True)
+class FuzzyClusterCandidate:
+    cluster_id: str
+    cluster_key: str
+    company_score: float
+    location_score: float
+    industry_score: float
+    fuzzy_confidence: float
 
 
 def build_cluster_identity(
@@ -106,6 +132,92 @@ def find_exact_cluster_match(
             )
 
     return None
+
+
+def find_existing_cluster_match(
+    *,
+    analysis_run_id: str,
+    candidate_cluster_key: str,
+    normalized_company_name: str,
+    normalized_location: str,
+    normalized_industry: str,
+    existing_clusters: Iterable[ExistingCluster],
+    fuzzy_threshold: float = FUZZY_MATCH_THRESHOLD,
+) -> ExactClusterMatch | FuzzyClusterMatch | None:
+    clusters = list(existing_clusters)
+    exact_match = find_exact_cluster_match(
+        analysis_run_id=analysis_run_id,
+        candidate_cluster_key=candidate_cluster_key,
+        existing_clusters=clusters,
+    )
+    if exact_match is not None:
+        return exact_match
+
+    return find_fuzzy_cluster_match(
+        analysis_run_id=analysis_run_id,
+        normalized_company_name=normalized_company_name,
+        normalized_location=normalized_location,
+        normalized_industry=normalized_industry,
+        existing_clusters=clusters,
+        threshold=fuzzy_threshold,
+    )
+
+
+def find_fuzzy_cluster_match(
+    *,
+    analysis_run_id: str,
+    normalized_company_name: str,
+    normalized_location: str,
+    normalized_industry: str,
+    existing_clusters: Iterable[ExistingCluster],
+    threshold: float = FUZZY_MATCH_THRESHOLD,
+) -> FuzzyClusterMatch | None:
+    best_candidate = find_best_fuzzy_cluster_candidate(
+        analysis_run_id=analysis_run_id,
+        normalized_company_name=normalized_company_name,
+        normalized_location=normalized_location,
+        normalized_industry=normalized_industry,
+        existing_clusters=existing_clusters,
+    )
+    if best_candidate is None or best_candidate.fuzzy_confidence < threshold:
+        return None
+
+    return FuzzyClusterMatch(
+        cluster_id=best_candidate.cluster_id,
+        cluster_key=best_candidate.cluster_key,
+        matched_cluster_id=best_candidate.cluster_id,
+        company_score=best_candidate.company_score,
+        location_score=best_candidate.location_score,
+        industry_score=best_candidate.industry_score,
+        fuzzy_confidence=best_candidate.fuzzy_confidence,
+        threshold=threshold,
+    )
+
+
+def find_best_fuzzy_cluster_candidate(
+    *,
+    analysis_run_id: str,
+    normalized_company_name: str,
+    normalized_location: str,
+    normalized_industry: str,
+    existing_clusters: Iterable[ExistingCluster],
+) -> FuzzyClusterCandidate | None:
+    best_candidate: FuzzyClusterCandidate | None = None
+
+    for cluster in existing_clusters:
+        if cluster.analysis_run_id != analysis_run_id:
+            continue
+
+        candidate = _score_fuzzy_cluster_candidate(
+            normalized_company_name=normalized_company_name,
+            normalized_location=normalized_location,
+            normalized_industry=normalized_industry,
+            cluster=cluster,
+        )
+        if _is_better_fuzzy_candidate(candidate, best_candidate):
+            best_candidate = candidate
+
+    return best_candidate
 
 
 def load_company_alias_map(
@@ -179,6 +291,41 @@ def _ensure_not_empty(value: str, *, field_name: str) -> str:
     raise ClusteringNormalizationError(
         f"Cluster field '{field_name}' is empty after normalization."
     )
+
+
+def _score_fuzzy_cluster_candidate(
+    *,
+    normalized_company_name: str,
+    normalized_location: str,
+    normalized_industry: str,
+    cluster: ExistingCluster,
+) -> FuzzyClusterCandidate:
+    company_score = float(fuzz.WRatio(normalized_company_name, cluster.normalized_company_name))
+    location_score = float(fuzz.WRatio(normalized_location, cluster.normalized_location))
+    industry_score = float(fuzz.WRatio(normalized_industry, cluster.normalized_industry))
+    fuzzy_confidence = min(company_score, location_score, industry_score)
+
+    return FuzzyClusterCandidate(
+        cluster_id=cluster.cluster_id,
+        cluster_key=cluster.cluster_key,
+        company_score=company_score,
+        location_score=location_score,
+        industry_score=industry_score,
+        fuzzy_confidence=fuzzy_confidence,
+    )
+
+
+def _is_better_fuzzy_candidate(
+    candidate: FuzzyClusterCandidate,
+    current_best: FuzzyClusterCandidate | None,
+) -> bool:
+    if current_best is None:
+        return True
+    if candidate.fuzzy_confidence > current_best.fuzzy_confidence:
+        return True
+    if candidate.fuzzy_confidence < current_best.fuzzy_confidence:
+        return False
+    return candidate.cluster_id < current_best.cluster_id
 
 
 def _read_alias_mapping(path: Path) -> Mapping[str, object]:
