@@ -1,0 +1,49 @@
+[project]
+name = "news-scor"
+version = "0.1.0"
+description = "MVP backend/API service for company news clustering and sentiment ranking."
+authors = [{ name = "Ruslan Yakimishin" }]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115.0,<0.116.0",
+    "pydantic>=2.10.0,<3.0.0",
+    "pydantic-settings>=2.6.0,<3.0.0",
+    "uvicorn[standard]>=0.32.0,<0.33.0",
+    "celery[redis]>=5.4.0,<6.0.0",
+    "redis>=5.2.0,<6.0.0",
+    "sqlalchemy>=2.0.36,<3.0.0",
+    "alembic>=1.14.0,<2.0.0",
+    "psycopg[binary]>=3.2.0,<4.0.0",
+    "rapidfuzz>=3.10.0,<4.0.0",
+    "openai>=1.55.0,<2.0.0",
+]
+
+[tool.poetry]
+packages = [{ include = "news_scor", from = "src" }]
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.3.0"
+pytest-asyncio = "^0.24.0"
+ruff = "^0.8.0"
+httpx = "^0.28.0"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.format]
+quote-style = "double"
+line-ending = "lf"
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"

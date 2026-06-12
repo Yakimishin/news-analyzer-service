@@ -4,3 +4,6 @@ cache-dir = ".tooling/poetry"
 
 [virtualenvs]
 in-project = true
+
+[python]
+installation-dir = ".tooling\\python"
