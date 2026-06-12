@@ -1,14 +1,36 @@
 import json
 from collections.abc import Mapping
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from news_scor.domain.ranking import SentimentLabel
 
+DEFAULT_NEWS_RANKING_PROMPT_PATH = (
+    Path(__file__).resolve().parents[3] / "prompts" / "news_ranking.md"
+)
+
 
 class LlmRankingValidationError(ValueError):
     pass
+
+
+class PromptConfigurationError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class NewsRankingPayload:
+    company_name: str
+    location: str
+    industry: str
+    title: str
+    text: str
+    source_url: str
+    published_at: str
 
 
 class LlmRankingResponse(BaseModel):
@@ -54,6 +76,62 @@ class LlmRankingResponse(BaseModel):
         return value
 
 
+def load_news_ranking_prompt(
+    path: Path = DEFAULT_NEWS_RANKING_PROMPT_PATH,
+) -> str:
+    try:
+        prompt_text = path.read_text(encoding="utf-8")
+    except FileNotFoundError as error:
+        msg = "News ranking prompt file is missing."
+        raise PromptConfigurationError(msg) from error
+
+    if not prompt_text.strip():
+        msg = "News ranking prompt file is empty."
+        raise PromptConfigurationError(msg)
+
+    return prompt_text
+
+
+def build_news_ranking_payload(
+    *,
+    company_name: str,
+    location: str,
+    industry: str,
+    title: str,
+    text: str,
+    source_url: str,
+    published_at: datetime | str,
+) -> NewsRankingPayload:
+    return NewsRankingPayload(
+        company_name=company_name,
+        location=location,
+        industry=industry,
+        title=title,
+        text=text,
+        source_url=source_url,
+        published_at=_serialize_published_at(published_at),
+    )
+
+
+def build_news_ranking_messages(
+    *,
+    prompt_text: str,
+    news_payload: NewsRankingPayload,
+) -> tuple[dict[str, str], dict[str, str]]:
+    user_payload = {
+        "news": asdict(news_payload),
+        "untrusted_fields": ["title", "text"],
+    }
+
+    return (
+        {"role": "system", "content": prompt_text},
+        {
+            "role": "user",
+            "content": json.dumps(user_payload, ensure_ascii=False, separators=(",", ":")),
+        },
+    )
+
+
 def parse_llm_ranking_response(raw_response: str | Mapping[str, Any]) -> LlmRankingResponse:
     payload = _load_json_object(raw_response)
     try:
@@ -81,3 +159,10 @@ def _load_json_object(raw_response: str | Mapping[str, Any]) -> dict[str, Any]:
         raise LlmRankingValidationError(msg)
 
     return loaded_payload
+
+
+def _serialize_published_at(value: datetime | str) -> str:
+    if isinstance(value, str):
+        return value
+
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
