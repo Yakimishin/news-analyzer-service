@@ -1,7 +1,7 @@
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -38,6 +38,23 @@ class ClusterIdentity:
     cluster_id: str
 
 
+@dataclass(frozen=True)
+class ExistingCluster:
+    analysis_run_id: str
+    cluster_id: str
+    cluster_key: str
+    normalized_company_name: str
+    normalized_location: str
+    normalized_industry: str
+
+
+@dataclass(frozen=True)
+class ExactClusterMatch:
+    cluster_id: str
+    cluster_key: str
+    reason: str = "exact_cluster_key_match"
+
+
 def build_cluster_identity(
     *,
     normalized_company_name: str,
@@ -71,6 +88,24 @@ def build_cluster_key(
 def build_cluster_id(cluster_key: str) -> str:
     digest = hashlib.sha256(cluster_key.encode("utf-8")).hexdigest()
     return f"sha256:{digest}"
+
+
+def find_exact_cluster_match(
+    *,
+    analysis_run_id: str,
+    candidate_cluster_key: str,
+    existing_clusters: Iterable[ExistingCluster],
+) -> ExactClusterMatch | None:
+    for cluster in existing_clusters:
+        if cluster.analysis_run_id != analysis_run_id:
+            continue
+        if cluster.cluster_key == candidate_cluster_key:
+            return ExactClusterMatch(
+                cluster_id=cluster.cluster_id,
+                cluster_key=cluster.cluster_key,
+            )
+
+    return None
 
 
 def load_company_alias_map(
