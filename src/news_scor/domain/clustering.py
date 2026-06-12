@@ -1,14 +1,67 @@
+import json
 import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
 
 
 class ClusteringNormalizationError(ValueError):
     """Ошибка нормализации поля, из-за которой новость нельзя кластеризовать."""
 
 
+class CompanyAliasConfigurationError(RuntimeError):
+    """Ошибка конфигурации alias map компаний."""
+
+
+DEFAULT_COMPANY_ALIASES_PATH = (
+    Path(__file__).resolve().parents[1] / "config" / "company_aliases.json"
+)
 QUOTE_TRANSLATION = str.maketrans({char: " " for char in "\"'`«»„“”‘’"})
 PUNCTUATION_TRANSLATION = str.maketrans({char: " " for char in ".,;:!?()[]{}<>/\\|+=*~#№^&_"})
 LEGAL_FORM_TOKENS = frozenset({"ооо", "ао", "пао", "зао", "оао"})
 WHITESPACE_RE = re.compile(r"\s+")
+
+
+@dataclass(frozen=True)
+class CompanyAliasMap:
+    lookup: Mapping[str, str]
+
+    def canonicalize(self, normalized_company_name: str) -> str:
+        return self.lookup.get(normalized_company_name, normalized_company_name)
+
+
+def load_company_alias_map(
+    path: str | Path = DEFAULT_COMPANY_ALIASES_PATH,
+) -> CompanyAliasMap:
+    alias_path = Path(path)
+    raw_mapping = _read_alias_mapping(alias_path)
+    lookup: dict[str, str] = {}
+
+    for raw_canonical_name, raw_aliases in raw_mapping.items():
+        canonical_name = _normalize_config_company_name(
+            raw_canonical_name,
+            item_description="canonical company name",
+        )
+        aliases = _validate_alias_list(raw_aliases, canonical_name=raw_canonical_name)
+
+        _register_company_alias(
+            lookup,
+            alias=canonical_name,
+            canonical_name=canonical_name,
+        )
+        for raw_alias in aliases:
+            normalized_alias = _normalize_config_company_name(
+                raw_alias,
+                item_description=f"alias for '{raw_canonical_name}'",
+            )
+            _register_company_alias(
+                lookup,
+                alias=normalized_alias,
+                canonical_name=canonical_name,
+            )
+
+    return CompanyAliasMap(lookup=MappingProxyType(lookup))
 
 
 def normalize_company_name(value: str) -> str:
@@ -48,4 +101,75 @@ def _ensure_not_empty(value: str, *, field_name: str) -> str:
 
     raise ClusteringNormalizationError(
         f"Cluster field '{field_name}' is empty after normalization."
+    )
+
+
+def _read_alias_mapping(path: Path) -> Mapping[str, object]:
+    try:
+        raw_content = path.read_text(encoding="utf-8")
+    except FileNotFoundError as error:
+        raise CompanyAliasConfigurationError(
+            f"Company alias map file was not found: {path}."
+        ) from error
+
+    try:
+        raw_mapping = json.loads(raw_content)
+    except json.JSONDecodeError as error:
+        raise CompanyAliasConfigurationError(
+            f"Company alias map file contains invalid JSON: {path}."
+        ) from error
+
+    if not isinstance(raw_mapping, dict):
+        raise CompanyAliasConfigurationError(
+            "Company alias map top-level value must be a JSON object."
+        )
+
+    return raw_mapping
+
+
+def _validate_alias_list(raw_aliases: object, *, canonical_name: str) -> list[str]:
+    if not isinstance(raw_aliases, list) or not raw_aliases:
+        raise CompanyAliasConfigurationError(
+            f"Company alias list for '{canonical_name}' must be a non-empty array."
+        )
+
+    aliases: list[str] = []
+    for raw_alias in raw_aliases:
+        if not isinstance(raw_alias, str) or not raw_alias.strip():
+            raise CompanyAliasConfigurationError(
+                f"Company alias for '{canonical_name}' must be a non-empty string."
+            )
+        aliases.append(raw_alias)
+
+    return aliases
+
+
+def _normalize_config_company_name(value: object, *, item_description: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise CompanyAliasConfigurationError(
+            f"Company alias map {item_description} must be a non-empty string."
+        )
+
+    try:
+        return normalize_company_name(value)
+    except ClusteringNormalizationError as error:
+        raise CompanyAliasConfigurationError(
+            f"Company alias map {item_description} is empty after normalization."
+        ) from error
+
+
+def _register_company_alias(
+    lookup: dict[str, str],
+    *,
+    alias: str,
+    canonical_name: str,
+) -> None:
+    existing_canonical_name = lookup.get(alias)
+    if existing_canonical_name is None or existing_canonical_name == canonical_name:
+        lookup[alias] = canonical_name
+        return
+
+    raise CompanyAliasConfigurationError(
+        "Company alias map contains conflicting aliases: "
+        f"'{alias}' points to both '{existing_canonical_name}' and '{canonical_name}'."
     )
