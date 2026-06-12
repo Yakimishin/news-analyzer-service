@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 from collections.abc import Mapping
@@ -29,6 +30,47 @@ class CompanyAliasMap:
 
     def canonicalize(self, normalized_company_name: str) -> str:
         return self.lookup.get(normalized_company_name, normalized_company_name)
+
+
+@dataclass(frozen=True)
+class ClusterIdentity:
+    cluster_key: str
+    cluster_id: str
+
+
+def build_cluster_identity(
+    *,
+    normalized_company_name: str,
+    normalized_location: str,
+    normalized_industry: str,
+    company_alias_map: CompanyAliasMap,
+) -> ClusterIdentity:
+    cluster_key = build_cluster_key(
+        normalized_company_name=normalized_company_name,
+        normalized_location=normalized_location,
+        normalized_industry=normalized_industry,
+        company_alias_map=company_alias_map,
+    )
+    return ClusterIdentity(
+        cluster_key=cluster_key,
+        cluster_id=build_cluster_id(cluster_key),
+    )
+
+
+def build_cluster_key(
+    *,
+    normalized_company_name: str,
+    normalized_location: str,
+    normalized_industry: str,
+    company_alias_map: CompanyAliasMap,
+) -> str:
+    canonical_company_name = company_alias_map.canonicalize(normalized_company_name)
+    return f"{canonical_company_name}|{normalized_location}|{normalized_industry}"
+
+
+def build_cluster_id(cluster_key: str) -> str:
+    digest = hashlib.sha256(cluster_key.encode("utf-8")).hexdigest()
+    return f"sha256:{digest}"
 
 
 def load_company_alias_map(
