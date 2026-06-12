@@ -3,7 +3,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -20,6 +20,12 @@ class LlmRankingValidationError(ValueError):
 
 class PromptConfigurationError(RuntimeError):
     pass
+
+
+@runtime_checkable
+class RankingClient(Protocol):
+    def rank_news(self, news_payload: "NewsRankingPayload") -> "LlmRankingResponse":
+        pass
 
 
 @dataclass(frozen=True)
@@ -74,6 +80,23 @@ class LlmRankingResponse(BaseModel):
             raise ValueError("factors must be arrays of strings")
 
         return value
+
+
+class FakeRankingClient:
+    def __init__(
+        self,
+        responses: tuple[LlmRankingResponse | Mapping[str, Any] | str, ...] | None = None,
+    ) -> None:
+        configured_responses = responses or (_default_fake_response(),)
+        self._responses = tuple(
+            _coerce_ranking_response(response) for response in configured_responses
+        )
+        self.calls: list[NewsRankingPayload] = []
+
+    def rank_news(self, news_payload: NewsRankingPayload) -> LlmRankingResponse:
+        self.calls.append(news_payload)
+        response_index = min(len(self.calls) - 1, len(self._responses) - 1)
+        return self._responses[response_index]
 
 
 def load_news_ranking_prompt(
@@ -159,6 +182,26 @@ def _load_json_object(raw_response: str | Mapping[str, Any]) -> dict[str, Any]:
         raise LlmRankingValidationError(msg)
 
     return loaded_payload
+
+
+def _coerce_ranking_response(
+    response: LlmRankingResponse | Mapping[str, Any] | str,
+) -> LlmRankingResponse:
+    if isinstance(response, LlmRankingResponse):
+        return response
+
+    return parse_llm_ranking_response(response)
+
+
+def _default_fake_response() -> LlmRankingResponse:
+    return LlmRankingResponse(
+        sentiment_score=0,
+        sentiment_label="neutral",
+        confidence=1.0,
+        explanation="Детерминированный ответ fake ranking client.",
+        negative_factors=[],
+        positive_factors=[],
+    )
 
 
 def _serialize_published_at(value: datetime | str) -> str:
