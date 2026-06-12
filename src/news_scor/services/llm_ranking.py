@@ -8,7 +8,8 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from news_scor.domain.ranking import SentimentLabel
+from news_scor.domain.clustering import NewsClusteringResult
+from news_scor.domain.ranking import SentimentLabel, apply_backend_ranking_rules
 
 DEFAULT_NEWS_RANKING_PROMPT_PATH = (
     Path(__file__).resolve().parents[3] / "prompts" / "news_ranking.md"
@@ -44,10 +45,40 @@ class NewsRankingPayload:
 
 
 @dataclass(frozen=True)
+class NewsRankingInput:
+    news_id: str
+    company_name: str
+    location: str
+    industry: str
+    title: str
+    text: str
+    source_url: str
+    published_at: datetime | str
+
+
+@dataclass(frozen=True)
 class LlmRankingOperationResult:
     status: Literal["completed", "failed"]
     attempt_count: int
     response: "LlmRankingResponse | None"
+    error_message: str | None
+
+
+@dataclass(frozen=True)
+class SingleNewsRankingResult:
+    news_id: str
+    status: Literal["completed", "failed"]
+    cluster_id: str | None
+    sentiment_label: SentimentLabel | None
+    sentiment_score: int | None
+    confidence: float | None
+    needs_review: bool
+    explanation: str | None
+    negative_factors: tuple[str, ...]
+    positive_factors: tuple[str, ...]
+    attempt_count: int
+    clustering_reason: str
+    clustering_details: dict[str, object]
     error_message: str | None
 
 
@@ -94,6 +125,57 @@ class LlmRankingResponse(BaseModel):
         return value
 
 
+def rank_single_news(
+    *,
+    news: NewsRankingInput,
+    clustering_result: NewsClusteringResult,
+    ranking_client: RankingClient,
+    sleep: Callable[[float], None] = time.sleep,
+) -> SingleNewsRankingResult:
+    if clustering_result.status != "completed":
+        return _failed_ranking_result_from_clustering(news, clustering_result)
+
+    operation_result = rank_news_with_retry(
+        ranking_client=ranking_client,
+        news_payload=build_news_ranking_payload(
+            company_name=news.company_name,
+            location=news.location,
+            industry=news.industry,
+            title=news.title,
+            text=news.text,
+            source_url=news.source_url,
+            published_at=news.published_at,
+        ),
+        sleep=sleep,
+    )
+
+    if operation_result.status == "failed" or operation_result.response is None:
+        return _failed_ranking_result_from_llm(news, clustering_result, operation_result)
+
+    backend_rules = apply_backend_ranking_rules(
+        sentiment_score=operation_result.response.sentiment_score,
+        confidence=operation_result.response.confidence,
+        llm_sentiment_label=operation_result.response.sentiment_label,
+    )
+
+    return SingleNewsRankingResult(
+        news_id=news.news_id,
+        status="completed",
+        cluster_id=clustering_result.cluster_id,
+        sentiment_label=backend_rules.sentiment_label,
+        sentiment_score=backend_rules.sentiment_score,
+        confidence=backend_rules.confidence,
+        needs_review=backend_rules.needs_review,
+        explanation=operation_result.response.explanation,
+        negative_factors=tuple(operation_result.response.negative_factors),
+        positive_factors=tuple(operation_result.response.positive_factors),
+        attempt_count=operation_result.attempt_count,
+        clustering_reason=clustering_result.clustering_reason,
+        clustering_details=clustering_result.clustering_details,
+        error_message=None,
+    )
+
+
 def rank_news_with_retry(
     *,
     ranking_client: RankingClient,
@@ -121,6 +203,51 @@ def rank_news_with_retry(
         attempt_count=MAX_LLM_RANKING_ATTEMPTS,
         response=None,
         error_message="LLM ranking failed after 3 attempts.",
+    )
+
+
+def _failed_ranking_result_from_clustering(
+    news: NewsRankingInput,
+    clustering_result: NewsClusteringResult,
+) -> SingleNewsRankingResult:
+    return SingleNewsRankingResult(
+        news_id=news.news_id,
+        status="failed",
+        cluster_id=clustering_result.cluster_id,
+        sentiment_label=None,
+        sentiment_score=None,
+        confidence=None,
+        needs_review=False,
+        explanation=None,
+        negative_factors=(),
+        positive_factors=(),
+        attempt_count=0,
+        clustering_reason=clustering_result.clustering_reason,
+        clustering_details=clustering_result.clustering_details,
+        error_message=clustering_result.error_message or "Clustering failed before ranking.",
+    )
+
+
+def _failed_ranking_result_from_llm(
+    news: NewsRankingInput,
+    clustering_result: NewsClusteringResult,
+    operation_result: LlmRankingOperationResult,
+) -> SingleNewsRankingResult:
+    return SingleNewsRankingResult(
+        news_id=news.news_id,
+        status="failed",
+        cluster_id=clustering_result.cluster_id,
+        sentiment_label=None,
+        sentiment_score=None,
+        confidence=None,
+        needs_review=False,
+        explanation=None,
+        negative_factors=(),
+        positive_factors=(),
+        attempt_count=operation_result.attempt_count,
+        clustering_reason=clustering_result.clustering_reason,
+        clustering_details=clustering_result.clustering_details,
+        error_message=operation_result.error_message,
     )
 
 
