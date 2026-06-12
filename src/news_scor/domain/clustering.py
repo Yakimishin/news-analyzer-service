@@ -81,6 +81,34 @@ class FuzzyClusterCandidate:
     fuzzy_confidence: float
 
 
+@dataclass(frozen=True)
+class NewsClusterInput:
+    news_id: str
+    company_name: str
+    location: str
+    industry: str
+
+
+@dataclass(frozen=True)
+class NewsClusteringResult:
+    news_id: str
+    status: str
+    cluster_id: str | None
+    cluster_key: str | None
+    normalized_company_name: str | None
+    normalized_location: str | None
+    normalized_industry: str | None
+    clustering_reason: str
+    clustering_details: dict[str, object]
+    error_message: str | None = None
+
+
+@dataclass(frozen=True)
+class BatchClusteringResult:
+    results: tuple[NewsClusteringResult, ...]
+    clusters: tuple[ExistingCluster, ...]
+
+
 def build_cluster_identity(
     *,
     normalized_company_name: str,
@@ -220,6 +248,40 @@ def find_best_fuzzy_cluster_candidate(
     return best_candidate
 
 
+def cluster_news_batch(
+    *,
+    analysis_run_id: str,
+    news_items: Iterable[NewsClusterInput],
+    company_alias_map: CompanyAliasMap,
+    existing_clusters: Iterable[ExistingCluster] = (),
+) -> BatchClusteringResult:
+    clusters = [
+        cluster for cluster in existing_clusters if cluster.analysis_run_id == analysis_run_id
+    ]
+    results: list[NewsClusteringResult] = []
+
+    for news_item in news_items:
+        try:
+            result, created_cluster = _cluster_single_news_item(
+                analysis_run_id=analysis_run_id,
+                news_item=news_item,
+                company_alias_map=company_alias_map,
+                existing_clusters=clusters,
+            )
+        except ClusteringNormalizationError as error:
+            results.append(_build_failed_clustering_result(news_item.news_id, error))
+            continue
+
+        results.append(result)
+        if created_cluster is not None:
+            clusters.append(created_cluster)
+
+    return BatchClusteringResult(
+        results=tuple(results),
+        clusters=tuple(clusters),
+    )
+
+
 def load_company_alias_map(
     path: str | Path = DEFAULT_COMPANY_ALIASES_PATH,
 ) -> CompanyAliasMap:
@@ -313,6 +375,185 @@ def _score_fuzzy_cluster_candidate(
         industry_score=industry_score,
         fuzzy_confidence=fuzzy_confidence,
     )
+
+
+def _cluster_single_news_item(
+    *,
+    analysis_run_id: str,
+    news_item: NewsClusterInput,
+    company_alias_map: CompanyAliasMap,
+    existing_clusters: list[ExistingCluster],
+) -> tuple[NewsClusteringResult, ExistingCluster | None]:
+    normalized_company_name = normalize_company_name(news_item.company_name)
+    normalized_location = normalize_location(news_item.location)
+    normalized_industry = normalize_industry(news_item.industry)
+    canonical_company_name = company_alias_map.canonicalize(normalized_company_name)
+    cluster_identity = build_cluster_identity(
+        normalized_company_name=normalized_company_name,
+        normalized_location=normalized_location,
+        normalized_industry=normalized_industry,
+        company_alias_map=company_alias_map,
+    )
+
+    exact_match = find_exact_cluster_match(
+        analysis_run_id=analysis_run_id,
+        candidate_cluster_key=cluster_identity.cluster_key,
+        existing_clusters=existing_clusters,
+    )
+    if exact_match is not None:
+        return (
+            _build_successful_clustering_result(
+                news_id=news_item.news_id,
+                cluster_id=exact_match.cluster_id,
+                cluster_key=exact_match.cluster_key,
+                normalized_company_name=canonical_company_name,
+                normalized_location=normalized_location,
+                normalized_industry=normalized_industry,
+                clustering_reason=exact_match.reason,
+                clustering_details={
+                    "matched_cluster_id": exact_match.cluster_id,
+                    "matched_cluster_key": exact_match.cluster_key,
+                },
+            ),
+            None,
+        )
+
+    best_fuzzy_candidate = find_best_fuzzy_cluster_candidate(
+        analysis_run_id=analysis_run_id,
+        normalized_company_name=canonical_company_name,
+        normalized_location=normalized_location,
+        normalized_industry=normalized_industry,
+        existing_clusters=existing_clusters,
+    )
+    if (
+        best_fuzzy_candidate is not None
+        and best_fuzzy_candidate.fuzzy_confidence >= FUZZY_MATCH_THRESHOLD
+    ):
+        return (
+            _build_successful_clustering_result(
+                news_id=news_item.news_id,
+                cluster_id=best_fuzzy_candidate.cluster_id,
+                cluster_key=best_fuzzy_candidate.cluster_key,
+                normalized_company_name=canonical_company_name,
+                normalized_location=normalized_location,
+                normalized_industry=normalized_industry,
+                clustering_reason="fuzzy_match",
+                clustering_details=_build_fuzzy_match_details(best_fuzzy_candidate),
+            ),
+            None,
+        )
+
+    created_cluster = ExistingCluster(
+        analysis_run_id=analysis_run_id,
+        cluster_id=cluster_identity.cluster_id,
+        cluster_key=cluster_identity.cluster_key,
+        normalized_company_name=canonical_company_name,
+        normalized_location=normalized_location,
+        normalized_industry=normalized_industry,
+    )
+    return (
+        _build_successful_clustering_result(
+            news_id=news_item.news_id,
+            cluster_id=cluster_identity.cluster_id,
+            cluster_key=cluster_identity.cluster_key,
+            normalized_company_name=canonical_company_name,
+            normalized_location=normalized_location,
+            normalized_industry=normalized_industry,
+            clustering_reason="new_cluster_created",
+            clustering_details=_build_new_cluster_details(
+                cluster_identity,
+                best_fuzzy_candidate,
+            ),
+        ),
+        created_cluster,
+    )
+
+
+def _build_successful_clustering_result(
+    *,
+    news_id: str,
+    cluster_id: str,
+    cluster_key: str,
+    normalized_company_name: str,
+    normalized_location: str,
+    normalized_industry: str,
+    clustering_reason: str,
+    clustering_details: dict[str, object],
+) -> NewsClusteringResult:
+    return NewsClusteringResult(
+        news_id=news_id,
+        status="completed",
+        cluster_id=cluster_id,
+        cluster_key=cluster_key,
+        normalized_company_name=normalized_company_name,
+        normalized_location=normalized_location,
+        normalized_industry=normalized_industry,
+        clustering_reason=clustering_reason,
+        clustering_details=clustering_details,
+    )
+
+
+def _build_failed_clustering_result(
+    news_id: str,
+    error: ClusteringNormalizationError,
+) -> NewsClusteringResult:
+    return NewsClusteringResult(
+        news_id=news_id,
+        status="failed",
+        cluster_id=None,
+        cluster_key=None,
+        normalized_company_name=None,
+        normalized_location=None,
+        normalized_industry=None,
+        clustering_reason="clustering_failed",
+        clustering_details={
+            "stage": "clustering",
+            "error": str(error),
+        },
+        error_message=str(error),
+    )
+
+
+def _build_fuzzy_match_details(candidate: FuzzyClusterCandidate) -> dict[str, object]:
+    return {
+        "matched_cluster_id": candidate.cluster_id,
+        "company_score": candidate.company_score,
+        "location_score": candidate.location_score,
+        "industry_score": candidate.industry_score,
+        "fuzzy_confidence": candidate.fuzzy_confidence,
+        "threshold": FUZZY_MATCH_THRESHOLD,
+    }
+
+
+def _build_new_cluster_details(
+    cluster_identity: ClusterIdentity,
+    best_fuzzy_candidate: FuzzyClusterCandidate | None,
+) -> dict[str, object]:
+    return {
+        "candidate_cluster_key": cluster_identity.cluster_key,
+        "candidate_cluster_id": cluster_identity.cluster_id,
+        "exact_match": "not_found",
+        "best_fuzzy_candidate": _serialize_fuzzy_candidate(best_fuzzy_candidate),
+        "best_fuzzy_confidence": (
+            None if best_fuzzy_candidate is None else best_fuzzy_candidate.fuzzy_confidence
+        ),
+    }
+
+
+def _serialize_fuzzy_candidate(
+    candidate: FuzzyClusterCandidate | None,
+) -> dict[str, object] | None:
+    if candidate is None:
+        return None
+
+    return {
+        "cluster_id": candidate.cluster_id,
+        "cluster_key": candidate.cluster_key,
+        "company_score": candidate.company_score,
+        "location_score": candidate.location_score,
+        "industry_score": candidate.industry_score,
+        "fuzzy_confidence": candidate.fuzzy_confidence,
+    }
 
 
 def _is_better_fuzzy_candidate(
