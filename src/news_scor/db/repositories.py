@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from news_scor.db.models import (
@@ -126,6 +126,63 @@ def save_news_items(
     session.add_all(db_news_items)
     session.flush()
     return db_news_items
+
+
+def list_clusters_for_analysis_run(session: Session, analysis_run_id: UUID) -> list[Cluster]:
+    return list(
+        session.scalars(
+            select(Cluster)
+            .where(Cluster.analysis_run_id == analysis_run_id)
+            .order_by(Cluster.cluster_id)
+        )
+    )
+
+
+def count_news_items_in_cluster(
+    session: Session,
+    *,
+    analysis_run_id: UUID,
+    cluster_id: str,
+) -> int:
+    return (
+        session.scalar(
+            select(func.count())
+            .select_from(NewsItem)
+            .where(
+                NewsItem.analysis_run_id == analysis_run_id,
+                NewsItem.cluster_id == cluster_id,
+            )
+        )
+        or 0
+    )
+
+
+def update_news_item_clustering_fields(
+    session: Session,
+    *,
+    news_item_id: UUID,
+    normalized_company_name: str | None,
+    normalized_location: str | None,
+    normalized_industry: str | None,
+    cluster_key: str | None,
+    cluster_id: str | None,
+    clustering_reason: str,
+    clustering_details: dict[str, Any],
+) -> NewsItem:
+    news_item = session.get(NewsItem, news_item_id)
+    if news_item is None:
+        raise ValueError(f"News item {news_item_id} was not found.")
+
+    news_item.normalized_company_name = normalized_company_name
+    news_item.normalized_location = normalized_location
+    news_item.normalized_industry = normalized_industry
+    news_item.cluster_key = cluster_key
+    news_item.cluster_id = cluster_id
+    news_item.clustering_reason = clustering_reason
+    news_item.clustering_details = clustering_details
+
+    session.flush()
+    return news_item
 
 
 def update_analysis_run_status(
