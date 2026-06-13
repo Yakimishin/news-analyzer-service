@@ -148,6 +148,24 @@ def list_news_items_for_analysis_run(session: Session, analysis_run_id: UUID) ->
     )
 
 
+def list_analysis_results_for_cluster(
+    session: Session,
+    *,
+    analysis_run_id: UUID,
+    cluster_id: str,
+) -> list[AnalysisResult]:
+    return list(
+        session.scalars(
+            select(AnalysisResult)
+            .where(
+                AnalysisResult.analysis_run_id == analysis_run_id,
+                AnalysisResult.cluster_id == cluster_id,
+            )
+            .order_by(AnalysisResult.news_item_id)
+        )
+    )
+
+
 def count_news_items_in_cluster(
     session: Session,
     *,

@@ -12,6 +12,7 @@ from news_scor.db.repositories import (
     AnalysisResultSave,
     ClusterSave,
     count_news_items_in_cluster,
+    list_analysis_results_for_cluster,
     list_clusters_for_analysis_run,
     list_news_items_for_analysis_run,
     save_analysis_result,
@@ -19,6 +20,7 @@ from news_scor.db.repositories import (
     update_analysis_run_status,
     update_news_item_clustering_fields,
 )
+from news_scor.domain.aggregation import ClusterAggregationItem, aggregate_cluster_results
 from news_scor.domain.clustering import (
     CompanyAliasMap,
     ExistingCluster,
@@ -72,6 +74,10 @@ def process_analysis_batch(
 
     processed_news = sum(result.status == "completed" for result in results)
     failed_news = sum(result.status == "failed" for result in results)
+    recalculate_analysis_run_cluster_aggregates(
+        session=session,
+        analysis_run=analysis_run,
+    )
     final_status = calculate_final_analysis_status(
         processed_news=processed_news,
         failed_news=failed_news,
@@ -146,6 +152,49 @@ def process_single_news_item(
     )
 
     return ranking_result
+
+
+def recalculate_analysis_run_cluster_aggregates(
+    *,
+    session: Session,
+    analysis_run: AnalysisRun,
+) -> tuple[ClusterSave, ...]:
+    recalculated_clusters: list[ClusterSave] = []
+
+    for cluster in list_clusters_for_analysis_run(session, analysis_run.id):
+        cluster_results = list_analysis_results_for_cluster(
+            session,
+            analysis_run_id=analysis_run.id,
+            cluster_id=cluster.cluster_id,
+        )
+        aggregate = aggregate_cluster_results(
+            ClusterAggregationItem(
+                news_id=str(result.news_item_id),
+                status=cast(Literal["completed", "failed"], result.status),
+                sentiment_score=result.sentiment_score,
+            )
+            for result in cluster_results
+        )
+        cluster_save = ClusterSave(
+            analysis_run_id=analysis_run.id,
+            cluster_id=cluster.cluster_id,
+            cluster_key=cluster.cluster_key,
+            normalized_company_name=cluster.normalized_company_name,
+            normalized_location=cluster.normalized_location,
+            normalized_industry=cluster.normalized_industry,
+            news_count=aggregate.news_count,
+            scored_news_count=aggregate.scored_news_count,
+            failed_news_count=aggregate.failed_news_count,
+            avg_sentiment_score=_decimal_or_none(aggregate.avg_sentiment_score),
+            cluster_sentiment_label=aggregate.cluster_sentiment_label,
+            negative_count=aggregate.negative_count,
+            neutral_count=aggregate.neutral_count,
+            positive_count=aggregate.positive_count,
+        )
+        save_cluster(session, cluster_save)
+        recalculated_clusters.append(cluster_save)
+
+    return tuple(recalculated_clusters)
 
 
 def _save_unexpected_news_processing_failure(
