@@ -1,19 +1,22 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from decimal import Decimal
-from typing import cast
+from typing import Literal, cast
 
 from sqlalchemy.orm import Session
 
-from news_scor.db.models import Cluster, NewsItem
+from news_scor.db.models import AnalysisRun, Cluster, NewsItem, utc_now
 from news_scor.db.repositories import (
     AnalysisResultSave,
     ClusterSave,
     count_news_items_in_cluster,
     list_clusters_for_analysis_run,
+    list_news_items_for_analysis_run,
     save_analysis_result,
     save_cluster,
+    update_analysis_run_status,
     update_news_item_clustering_fields,
 )
 from news_scor.domain.clustering import (
@@ -29,6 +32,80 @@ from news_scor.services.llm_ranking import (
     SingleNewsRankingResult,
     rank_single_news,
 )
+
+
+@dataclass(frozen=True)
+class AnalysisBatchProcessingResult:
+    analysis_id: str
+    status: Literal["completed", "partial_completed", "failed"]
+    processed_news: int
+    failed_news: int
+
+
+def process_analysis_batch(
+    *,
+    session: Session,
+    analysis_run: AnalysisRun,
+    company_alias_map: CompanyAliasMap,
+    ranking_client: RankingClient,
+    sleep: Callable[[float], None],
+) -> AnalysisBatchProcessingResult:
+    news_items = list_news_items_for_analysis_run(session, analysis_run.id)
+    results: list[SingleNewsRankingResult] = []
+
+    for news_item in news_items:
+        try:
+            result = process_single_news_item(
+                session=session,
+                news_item=news_item,
+                company_alias_map=company_alias_map,
+                ranking_client=ranking_client,
+                sleep=sleep,
+            )
+        except Exception:
+            result = _save_unexpected_news_processing_failure(
+                session=session,
+                news_item=news_item,
+            )
+
+        results.append(result)
+
+    processed_news = sum(result.status == "completed" for result in results)
+    failed_news = sum(result.status == "failed" for result in results)
+    final_status = calculate_final_analysis_status(
+        processed_news=processed_news,
+        failed_news=failed_news,
+    )
+    updated_analysis_run = update_analysis_run_status(
+        session,
+        analysis_run_id=analysis_run.id,
+        status=final_status,
+        processed_news=processed_news,
+        failed_news=failed_news,
+        finished_at=utc_now(),
+    )
+
+    return AnalysisBatchProcessingResult(
+        analysis_id=str(updated_analysis_run.id),
+        status=cast(
+            Literal["completed", "partial_completed", "failed"],
+            updated_analysis_run.status,
+        ),
+        processed_news=updated_analysis_run.processed_news,
+        failed_news=updated_analysis_run.failed_news,
+    )
+
+
+def calculate_final_analysis_status(
+    *,
+    processed_news: int,
+    failed_news: int,
+) -> Literal["completed", "partial_completed", "failed"]:
+    if processed_news > 0 and failed_news == 0:
+        return "completed"
+    if processed_news > 0 and failed_news > 0:
+        return "partial_completed"
+    return "failed"
 
 
 def process_single_news_item(
@@ -69,6 +146,34 @@ def process_single_news_item(
     )
 
     return ranking_result
+
+
+def _save_unexpected_news_processing_failure(
+    *,
+    session: Session,
+    news_item: NewsItem,
+) -> SingleNewsRankingResult:
+    result = SingleNewsRankingResult(
+        news_id=str(news_item.id),
+        status="failed",
+        cluster_id=news_item.cluster_id,
+        sentiment_label=None,
+        sentiment_score=None,
+        confidence=None,
+        needs_review=False,
+        explanation=None,
+        negative_factors=(),
+        positive_factors=(),
+        attempt_count=0,
+        clustering_reason=news_item.clustering_reason or "unknown",
+        clustering_details=news_item.clustering_details or {"stage": "unknown"},
+        error_message="News item processing failed.",
+    )
+    save_analysis_result(
+        session,
+        _build_analysis_result_save(news_item=news_item, ranking_result=result),
+    )
+    return result
 
 
 def cluster_single_news_item(

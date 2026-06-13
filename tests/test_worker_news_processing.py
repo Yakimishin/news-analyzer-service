@@ -9,7 +9,11 @@ import pytest
 
 from news_scor.db.repositories import AnalysisResultSave
 from news_scor.domain.clustering import CompanyAliasMap
-from news_scor.services.llm_ranking import FakeRankingClient, NewsRankingPayload
+from news_scor.services.llm_ranking import (
+    FakeRankingClient,
+    NewsRankingPayload,
+    SingleNewsRankingResult,
+)
 from news_scor.workers import processing
 
 
@@ -167,6 +171,132 @@ def test_process_single_news_item_keeps_one_result_per_news_item(
     assert storage.results_by_news_item_id[news_item.id].news_item_id == news_item.id
 
 
+def test_process_analysis_batch_finalizes_successful_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    analysis_run = make_analysis_run(total_news=2)
+    news_items = [make_news_item(analysis_run_id=analysis_run.id) for _ in range(2)]
+    status_updates = install_batch_fakes(monkeypatch, analysis_run, news_items)
+
+    monkeypatch.setattr(
+        processing,
+        "process_single_news_item",
+        lambda **kwargs: make_processing_result(kwargs["news_item"], status="completed"),
+    )
+
+    result = processing.process_analysis_batch(
+        session=object(),
+        analysis_run=analysis_run,
+        company_alias_map=CompanyAliasMap(lookup={}),
+        ranking_client=FakeRankingClient(),
+        sleep=lambda _seconds: None,
+    )
+
+    assert result.status == "completed"
+    assert result.processed_news == 2
+    assert result.failed_news == 0
+    assert analysis_run.status == "completed"
+    assert analysis_run.finished_at == status_updates.finished_at
+    assert result.processed_news + result.failed_news <= analysis_run.total_news
+
+
+def test_process_analysis_batch_finalizes_partial_completed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    analysis_run = make_analysis_run(total_news=2)
+    news_items = [make_news_item(analysis_run_id=analysis_run.id) for _ in range(2)]
+    install_batch_fakes(monkeypatch, analysis_run, news_items)
+    statuses = iter(("completed", "failed"))
+
+    monkeypatch.setattr(
+        processing,
+        "process_single_news_item",
+        lambda **kwargs: make_processing_result(kwargs["news_item"], status=next(statuses)),
+    )
+
+    result = processing.process_analysis_batch(
+        session=object(),
+        analysis_run=analysis_run,
+        company_alias_map=CompanyAliasMap(lookup={}),
+        ranking_client=FakeRankingClient(),
+        sleep=lambda _seconds: None,
+    )
+
+    assert result.status == "partial_completed"
+    assert result.processed_news == 1
+    assert result.failed_news == 1
+    assert result.processed_news + result.failed_news <= analysis_run.total_news
+
+
+def test_process_analysis_batch_finalizes_failed_when_no_successful_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    analysis_run = make_analysis_run(total_news=2)
+    news_items = [make_news_item(analysis_run_id=analysis_run.id) for _ in range(2)]
+    install_batch_fakes(monkeypatch, analysis_run, news_items)
+
+    monkeypatch.setattr(
+        processing,
+        "process_single_news_item",
+        lambda **kwargs: make_processing_result(kwargs["news_item"], status="failed"),
+    )
+
+    result = processing.process_analysis_batch(
+        session=object(),
+        analysis_run=analysis_run,
+        company_alias_map=CompanyAliasMap(lookup={}),
+        ranking_client=FakeRankingClient(),
+        sleep=lambda _seconds: None,
+    )
+
+    assert result.status == "failed"
+    assert result.processed_news == 0
+    assert result.failed_news == 2
+    assert result.processed_news + result.failed_news <= analysis_run.total_news
+
+
+def test_process_analysis_batch_continues_after_one_news_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    analysis_run = make_analysis_run(total_news=2)
+    news_items = [make_news_item(analysis_run_id=analysis_run.id) for _ in range(2)]
+    install_batch_fakes(monkeypatch, analysis_run, news_items)
+    saved_failed_results: list[AnalysisResultSave] = []
+    calls: list[object] = []
+
+    def fake_process_single_news_item(**kwargs):
+        news_item = kwargs["news_item"]
+        calls.append(news_item)
+        if len(calls) == 1:
+            raise RuntimeError("unexpected ranking error")
+        return make_processing_result(news_item, status="completed")
+
+    monkeypatch.setattr(processing, "process_single_news_item", fake_process_single_news_item)
+    monkeypatch.setattr(
+        processing,
+        "save_analysis_result",
+        lambda _session, data: saved_failed_results.append(data),
+    )
+
+    result = processing.process_analysis_batch(
+        session=object(),
+        analysis_run=analysis_run,
+        company_alias_map=CompanyAliasMap(lookup={}),
+        ranking_client=FakeRankingClient(),
+        sleep=lambda _seconds: None,
+    )
+
+    assert result.status == "partial_completed"
+    assert result.processed_news == 1
+    assert result.failed_news == 1
+    assert len(calls) == 2
+    assert saved_failed_results[0].news_item_id == news_items[0].id
+    assert saved_failed_results[0].status == "failed"
+    assert saved_failed_results[0].negative_factors == []
+    assert saved_failed_results[0].positive_factors == []
+    assert saved_failed_results[0].error_message == "News item processing failed."
+
+
 def make_news_item(**overrides):
     values = {
         "id": uuid4(),
@@ -188,6 +318,76 @@ def make_news_item(**overrides):
     }
     values.update(overrides)
     return SimpleNamespace(**values)
+
+
+def make_analysis_run(**overrides):
+    values = {
+        "id": uuid4(),
+        "status": "processing",
+        "total_news": 1,
+        "processed_news": 0,
+        "failed_news": 0,
+        "finished_at": None,
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def make_processing_result(news_item, *, status: str) -> SingleNewsRankingResult:
+    is_completed = status == "completed"
+    return SingleNewsRankingResult(
+        news_id=str(news_item.id),
+        status="completed" if is_completed else "failed",
+        cluster_id="sha256:cluster" if is_completed else None,
+        sentiment_label="positive" if is_completed else None,
+        sentiment_score=55 if is_completed else None,
+        confidence=0.9 if is_completed else None,
+        needs_review=False,
+        explanation="Краткое объяснение." if is_completed else None,
+        negative_factors=(),
+        positive_factors=("рост прибыли",) if is_completed else (),
+        attempt_count=1 if is_completed else 3,
+        clustering_reason="new_cluster_created",
+        clustering_details={"stage": "test"},
+        error_message=None if is_completed else "LLM ranking failed after 3 attempts.",
+    )
+
+
+def install_batch_fakes(
+    monkeypatch: pytest.MonkeyPatch,
+    analysis_run,
+    news_items: list,
+):
+    finished_at = datetime(2026, 6, 12, 13, 0, tzinfo=UTC)
+    status_updates = SimpleNamespace(finished_at=finished_at)
+
+    monkeypatch.setattr(processing, "list_news_items_for_analysis_run", lambda *_args: news_items)
+    monkeypatch.setattr(processing, "utc_now", lambda: finished_at)
+
+    def fake_update_analysis_run_status(
+        _session,
+        *,
+        analysis_run_id,
+        status,
+        processed_news,
+        failed_news,
+        finished_at,
+    ):
+        assert analysis_run_id == analysis_run.id
+        assert processed_news + failed_news <= analysis_run.total_news
+        analysis_run.status = status
+        analysis_run.processed_news = processed_news
+        analysis_run.failed_news = failed_news
+        analysis_run.finished_at = finished_at
+        return analysis_run
+
+    monkeypatch.setattr(
+        processing,
+        "update_analysis_run_status",
+        fake_update_analysis_run_status,
+    )
+
+    return status_updates
 
 
 def install_storage_fakes(monkeypatch: pytest.MonkeyPatch, news_item):
