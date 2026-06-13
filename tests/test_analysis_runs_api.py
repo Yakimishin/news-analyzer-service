@@ -180,6 +180,90 @@ def test_get_analysis_run_returns_404_for_unknown_id(monkeypatch: pytest.MonkeyP
     assert response.status_code == 404
 
 
+@pytest.mark.parametrize("unfinished_status", ["queued", "processing"])
+def test_get_analysis_run_result_returns_409_for_unfinished_status(
+    monkeypatch: pytest.MonkeyPatch,
+    unfinished_status: str,
+) -> None:
+    client = create_test_client(FakeDbSession(), FakeTaskQueue([]))
+
+    class UnfinishedAnalysisRun(FakeAnalysisRun):
+        status = unfinished_status
+
+    monkeypatch.setattr(
+        analysis_runs,
+        "get_analysis_run",
+        lambda db_session, analysis_id: UnfinishedAnalysisRun(),
+    )
+
+    def fail_if_read_model_is_called(*_args, **_kwargs):
+        raise AssertionError("Result read model must not be built for unfinished analysis")
+
+    monkeypatch.setattr(
+        analysis_runs,
+        "build_analysis_result_read_model",
+        fail_if_read_model_is_called,
+    )
+
+    response = client.get(f"/analysis-runs/{ANALYSIS_ID}/result")
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "analysis_id": str(ANALYSIS_ID),
+        "status": unfinished_status,
+        "message": "Analysis is not finished yet.",
+    }
+
+
+@pytest.mark.parametrize("final_status", ["completed", "partial_completed", "failed"])
+def test_get_analysis_run_result_returns_saved_result_for_final_status(
+    monkeypatch: pytest.MonkeyPatch,
+    final_status: str,
+) -> None:
+    task_queue = FakeTaskQueue([])
+    client = create_test_client(FakeDbSession(), task_queue)
+
+    class FinalAnalysisRun(FakeAnalysisRun):
+        status = final_status
+
+    expected_result = {
+        "analysis_id": str(ANALYSIS_ID),
+        "status": final_status,
+        "items": [],
+        "clusters": [],
+        "errors": [],
+    }
+
+    monkeypatch.setattr(
+        analysis_runs,
+        "get_analysis_run",
+        lambda db_session, analysis_id: FinalAnalysisRun(),
+    )
+    monkeypatch.setattr(
+        analysis_runs,
+        "build_analysis_result_read_model",
+        lambda **_kwargs: expected_result,
+    )
+
+    response = client.get(f"/analysis-runs/{ANALYSIS_ID}/result")
+
+    assert response.status_code == 200
+    assert response.json() == expected_result
+    assert task_queue.task_name is None
+    assert task_queue.task_args is None
+
+
+def test_get_analysis_run_result_returns_404_for_unknown_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = create_test_client(FakeDbSession(), FakeTaskQueue([]))
+    monkeypatch.setattr(analysis_runs, "get_analysis_run", lambda db_session, analysis_id: None)
+
+    response = client.get(f"/analysis-runs/{ANALYSIS_ID}/result")
+
+    assert response.status_code == 404
+
+
 def create_test_client(
     db_session: FakeDbSession,
     task_queue: FakeTaskQueue,

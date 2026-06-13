@@ -5,6 +5,7 @@ from uuid import UUID
 
 from celery import Celery
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from news_scor.api.dependencies import get_db_session, get_task_queue
@@ -20,9 +21,11 @@ from news_scor.db.repositories import (
     save_news_items,
     update_analysis_run_status,
 )
+from news_scor.services.analysis_read_model import build_analysis_result_read_model
 from news_scor.workers.tasks import PROCESS_ANALYSIS_TASK_NAME
 
 router = APIRouter(tags=["analysis"])
+UNFINISHED_ANALYSIS_STATUSES = {"queued", "processing"}
 
 
 class AnalysisTaskEnqueueError(RuntimeError):
@@ -66,6 +69,34 @@ def get_analysis_run_endpoint(
         started_at=analysis_run.started_at,
         finished_at=analysis_run.finished_at,
         error_message=analysis_run.error_message,
+    )
+
+
+@router.get("/analysis-runs/{analysis_id}/result")
+def get_analysis_run_result_endpoint(
+    analysis_id: UUID,
+    db_session: Annotated[Session, Depends(get_db_session)],
+):
+    analysis_run = get_analysis_run(db_session, analysis_id)
+    if analysis_run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Analysis run was not found.",
+        )
+
+    if analysis_run.status in UNFINISHED_ANALYSIS_STATUSES:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "analysis_id": str(analysis_run.id),
+                "status": analysis_run.status,
+                "message": "Analysis is not finished yet.",
+            },
+        )
+
+    return build_analysis_result_read_model(
+        session=db_session,
+        analysis_run_id=analysis_id,
     )
 
 
