@@ -32,8 +32,10 @@ def test_load_settings_reads_required_environment(monkeypatch: pytest.MonkeyPatc
 
 def test_load_settings_reports_missing_variables_without_values(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     _clear_required_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
 
     with pytest.raises(SettingsLoadError) as error:
         load_settings()

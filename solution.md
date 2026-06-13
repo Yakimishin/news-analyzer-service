@@ -137,6 +137,19 @@ Frontend, Nginx/Caddy и monitoring stack я не добавляю в MVP. Эт�
 
 Для серверного запуска я бы добавил reverse proxy, TLS, secrets management, backup PostgreSQL, monitoring и CI/CD. Это production-ready этап, а не обязательная часть первого прототипа.
 
+Для воспроизводимой проверки я добавил готовые PowerShell-скрипты в `scripts/`. Они закрывают типовые операции: создание локального `.env`, проверку Docker Compose конфигурации, запуск сервисов, health-check, smoke-прогон `data/sample_news.json`, просмотр статуса, получение результата, просмотр логов, остановку сервисов и запуск локальных проверок.
+
+Основной демонстрационный сценарий выглядит так:
+
+```powershell
+.\scripts\setup-env.ps1
+.\scripts\start.ps1
+.\scripts\run-sample.ps1 -OpenBrowser
+.\scripts\stop.ps1
+```
+
+Итоговый результат smoke-прогона сохраняется в PostgreSQL, отдается через `GET /analysis-runs/{analysis_id}/result` и дополнительно может быть сохранен скриптом в локальную ignored-директорию `.tooling/results/`.
+
 ## 10. Зависимости и конфигурация
 
 Для проекта выбран Python 3.12.
